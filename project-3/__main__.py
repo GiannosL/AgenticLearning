@@ -8,7 +8,7 @@ def main():
     # Agent running loop
     while True:
         # extract user input
-        user_input = input("User (exit with \"bye\"): ")
+        user_input = input("[ ] User (exit with \"bye\"): ")
         if user_input.lower() == "bye":
             break
         # task defined by user
