@@ -1,3 +1,4 @@
+import json
 import ollama
 import inspect
 import pathlib
@@ -16,7 +17,7 @@ def main():
     # loop controlling user-agent interaction
     while True:
         # extract user input
-        user_input = input("[ ] User (exit with \"bye\"): ")
+        user_input = input("\n[ ] User (exit with \"bye\"): ")
         if user_input.lower() == "bye":
             break
         # task defined by user
@@ -25,7 +26,9 @@ def main():
         eda.generate_response(user_task=user_task)
         # show message history
         print(eda.get_response())
-        #eda.show_message_history()
+
+    # print entire process when the pipeline is finished
+    eda.show_message_history()
 
 
 def parse_file(file_name: str) -> pd.DataFrame:
@@ -59,7 +62,7 @@ def parse_file(file_name: str) -> pd.DataFrame:
         raise ValueError(f"File: \"{file_name}\" does not exist. Please check file path.")
 
 
-def describe_table(file_name: str) -> dict:
+def describe_table(file_name: str) -> str:
     """
     Parse input file and describe its columns.
     Can be used for general statistics on the input table and learn the data types of each column.
@@ -68,7 +71,7 @@ def describe_table(file_name: str) -> dict:
         file_name: String representation of file path.
 
     Returns:
-        JSON-style dictionary with the findings in the table.
+        JSON-style string with the findings in the table.
     """
     # parse file into dataframe
     data = parse_file(file_name=file_name)
@@ -93,10 +96,10 @@ def describe_table(file_name: str) -> dict:
             my_response["categorical_columns"][my_col] = {}
             my_response["categorical_columns"][my_col]["unique values"] = data[my_col].nunique()
 
-    return my_response
+    return json.dumps(my_response, default=str)
 
 
-def correlation_test(file_name: str, col_a: str, col_b: str, test: str = "pearson") -> dict:
+def correlation_test(file_name: str, col_a: str, col_b: str, test: str = "pearson") -> str:
     """
     Parse input file and perform correlation testing between the two specified columns.
     The test can be specified between pearson and spearman correlation
@@ -108,7 +111,7 @@ def correlation_test(file_name: str, col_a: str, col_b: str, test: str = "pearso
         test: String, may take values "pearson" or "spearman" for corresponding test.
 
     Returns:
-        Dictionary describing the association results
+        JSON-stype string with the association results
     """
     # implemented tests
     allowed_tests = {"pearson", "spearman"}
@@ -149,7 +152,7 @@ def correlation_test(file_name: str, col_a: str, col_b: str, test: str = "pearso
         "sample_size": len(x),
     }
 
-    return response
+    return json.dumps(response, default=str)
 
 
 class ExploratoryDataAnalyst:
