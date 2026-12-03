@@ -14,7 +14,7 @@ from sklearn.decomposition import PCA
 from sklearn.preprocessing import StandardScaler
 
 OUTPUT_DIR = pathlib.Path("output/").expanduser()
-DATA_DIR = pathlib.Path("data/").expanduser()
+DATA_DIR = pathlib.Path("data/").resolve()
 DATASET_REGISTRY = dict()
 
 
@@ -50,7 +50,7 @@ def serialization_converter(tool_output: Any) -> str:
         JSON-style string with the association results
     """
     if type(tool_output) == dict:
-        return json.dumps(tool_output, default=str, allow_nan=False)
+        return json.dumps(tool_output, default=str, allow_nan=True)
     elif type(tool_output) == str:
         return tool_output
     else:
@@ -68,24 +68,21 @@ def parse_file(file_name: str) -> pd.DataFrame:
         Pandas dataframe object.
     """
     # convert to path object
-    file_path = pathlib.Path(file_name).expanduser()
+    file_path = (DATA_DIR / file_name).resolve()
 
-    # check that the file is in the directory that the LLM has permission for
     if not file_path.is_relative_to(DATA_DIR):
         raise PermissionError("Access denied: file is outside the permitted directory.")
 
-    # check that file exists
-    if file_path.is_file():
-        if file_path.suffix.lower() == ".tsv":
-            my_df = pd.read_csv(file_path, sep="\t")
-        elif file_path.suffix.lower() == ".csv":
-            my_df = pd.read_csv(file_path, sep=",")
-        else:
-            raise ValueError("Please provide tab '\\t' or comma ',' .separated file.")
+    if not file_path.is_file():
+        raise FileNotFoundError(file_path)
 
-        return my_df
-    else:
-        raise ValueError(f"File: \"{file_name}\" does not exist. Please check file path.")
+    if file_path.suffix.lower() == ".tsv":
+        return pd.read_csv(file_path, sep="\t")
+
+    elif file_path.suffix.lower() == ".csv":
+        return pd.read_csv(file_path)
+
+    raise ValueError("Only CSV and TSV files are supported.")
 
 
 def describe_table(file_name: str) -> dict:
@@ -157,9 +154,24 @@ def correlation_test(file_name: str, col_a: str, col_b: str, test: str = "pearso
             f"Invalid 'correlation_test' value: '{test}'. Choose one of: {','.join(allowed_tests)}"
         )
 
-    #
-    x = np.asarray(data[col_a]).flatten()
-    y = np.asarray(data[col_b]).flatten()
+    # validate columns
+    if (not (col_a in data.columns)) or (not (col_b in data.columns)):
+        raise ValueError("One or both columns do not exist.")
+
+    # convert to numeric, removing errors
+    x = pd.to_numeric(data[col_a], errors="coerce")
+    y = pd.to_numeric(data[col_b], errors="coerce")
+    # remove observations with missing values in either column
+    valid = x.notna() & y.notna()
+    x = x[valid]
+    y = y[valid]
+
+    # sample size validation
+    if len(x) < 3:
+        raise ValueError("Insufficient observations for correlation.")
+    # variability validation
+    if x.nunique() < 2 or y.nunique() < 2:
+        raise ValueError("Correlation requires non-constant variables.")
 
     # Perform statistical test
     if test == "pearson":
@@ -179,6 +191,7 @@ def correlation_test(file_name: str, col_a: str, col_b: str, test: str = "pearso
         "coefficient": float(coefficient),
         "p_value": float(p_value),
         "sample_size": len(x),
+        "excluded_observations": len(data) - len(x),
     }
 
     return my_response
@@ -249,15 +262,16 @@ def plot_principal_components(file_name: str, quant_cols: list[str], output_file
         plot_data["color"] = plot_data[color_defining_col].map(color_map)
         #
         plt.scatter(plot_data["PC-1"], plot_data["PC-2"], c=plot_data["color"], alpha=0.7)
+
+        plt.legend(
+            handles=[
+                Line2D([0], [0], marker="o", color="w", markerfacecolor=color, label=str(category), markersize=8) for category, color in color_map.items()
+            ],
+            title=color_defining_col
+        )
+
     else:
         plt.scatter(plot_data["PC-1"], plot_data["PC-2"], c="blue", alpha=0.7)
-
-    plt.legend(
-        handles=[
-            Line2D([0], [0], marker="o", color="w", markerfacecolor=color, label=str(category), markersize=8) for category, color in color_map.items()
-        ],
-        title=color_defining_col
-    )
 
     # annotate explained variance
     explained_variance = pca.explained_variance_ratio_
