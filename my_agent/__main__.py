@@ -1,20 +1,17 @@
 import json
 import ollama
 import inspect
-import pathlib
-import matplotlib
-import numpy as np
-import pandas as pd
-import matplotlib.pyplot as plt
-from scipy import stats
 from typing import Any
-from pandas.api.types import is_object_dtype, is_string_dtype
-from matplotlib.lines import Line2D
-from sklearn.decomposition import PCA
-from sklearn.preprocessing import StandardScaler
+from pydantic import BaseModel, Field
+from src.agent_tools import (
+    describe_table,
+    correlation_test,
+    plot_principal_components,
+    missing_values,
+    duplicate_rows, 
+    outlier_detection
+)
 
-OUTPUT_DIR = pathlib.Path("output/").expanduser()
-DATA_DIR = pathlib.Path("data/").resolve()
 DATASET_REGISTRY = dict()
 
 
@@ -29,9 +26,8 @@ def main():
         if user_input.lower() == "bye":
             break
         # task defined by user
-        user_task = {"role": "user", "content": user_input}
         # run LLM-based agent
-        eda.generate_response(user_task=user_task)
+        eda.generate_response(user_task=user_input)
         # show message history
         print(eda.get_response())
 
@@ -52,244 +48,30 @@ def serialization_converter(tool_output: Any) -> str:
     return json.dumps(tool_output, default=str, allow_nan=False)
 
 
-def parse_file(file_name: str) -> pd.DataFrame:
-    """
-    Convert input file into pathlib.Path() object, and parse TSV and CSV tables using pandas.
-
-    Args:
-        file_name: String representation of file path.
-
-    Returns:
-        Pandas dataframe object.
-    """
-    # convert to path object
-    file_path = (DATA_DIR / file_name).resolve()
-
-    if not file_path.is_relative_to(DATA_DIR):
-        raise PermissionError("Access denied: file is outside the permitted directory.")
-
-    if not file_path.is_file():
-        raise FileNotFoundError(file_path)
-
-    if file_path.suffix.lower() == ".tsv":
-        return pd.read_csv(file_path, sep="\t")
-
-    elif file_path.suffix.lower() == ".csv":
-        return pd.read_csv(file_path)
-
-    raise ValueError("Only CSV and TSV files are supported.")
+class AnalysisStep(BaseModel):
+    step_id: int
+    objective: str
+    expected_evidence: str
 
 
-def describe_table(file_name: str) -> dict:
-    """
-    Parse input file and describe its columns.
-    Can be used for general statistics on the input table and learn the data types of each column.
-
-    Args:
-        file_name: String representation of file path.
-
-    Returns:
-        JSON-style dictionary with the findings in the table.
-    """
-    # parse file into dataframe
-    data = parse_file(file_name=file_name)
-
-    # output message
-    my_response = {
-        "rows": data.shape[0],
-        "columns": data.shape[1],
-        "categorical_columns": {},
-        "quantitative_columns": {},
-    }
-    # quantitative values
-    for my_col in data.columns:
-        if pd.api.types.is_numeric_dtype(data[my_col]):
-            my_response["quantitative_columns"][my_col] = {}
-            my_response["quantitative_columns"][my_col]["number_of_unique_values"] = data[my_col].nunique()
-            my_response["quantitative_columns"][my_col]["mean"] = data[my_col].mean()
-            my_response["quantitative_columns"][my_col]["std"] = data[my_col].std()
-            my_response["quantitative_columns"][my_col]["max_value"] = data[my_col].max()
-            my_response["quantitative_columns"][my_col]["min_value"] = data[my_col].min()
-        elif is_object_dtype(data[my_col]) or is_string_dtype(data[my_col]) or isinstance(data[my_col].dtype, pd.CategoricalDtype):
-            my_response["categorical_columns"][my_col] = {}
-            my_response["categorical_columns"][my_col]["number_of_unique_values"] = data[my_col].nunique()
-            my_response["categorical_columns"][my_col]["unique_values"] = sorted(set(data[my_col].unique()))
-
-
-    return my_response
-
-
-def correlation_test(file_name: str, col_a: str, col_b: str, test: str = "pearson") -> dict:
-    """
-    Parse input file and perform correlation testing between the two specified columns.
-    The test can be specified between pearson and spearman correlation
-
-    Args:
-        file_name: String, file path.
-        col_a: String, first column of interest in tabular file.
-        col_b: String, second column of interest in tabular file.
-        test: String, may take values "pearson" or "spearman" for corresponding test.
-
-    Returns:
-        JSON-style dictionary with the association results
-    """
-    # implemented tests
-    allowed_tests = {"pearson", "spearman"}
-
-    # parse file into dataframe
-    data = parse_file(file_name=file_name)
-
-    # validate inputs
-    if col_a is None or len(col_a) == 0:
-        raise ValueError("Column 'col_a' cannot be empty or missing.")
-    if col_b is None or len(col_b) == 0:
-        raise ValueError("Column 'col_b' cannot be empty or missing.")
-    if not (test in allowed_tests):
-        raise ValueError(
-            f"Invalid 'correlation_test' value: '{test}'. Choose one of: {','.join(allowed_tests)}"
-        )
-
-    # validate columns
-    if (not (col_a in data.columns)) or (not (col_b in data.columns)):
-        raise ValueError("One or both columns do not exist.")
-
-    # convert to numeric, removing errors
-    x = pd.to_numeric(data[col_a], errors="coerce")
-    y = pd.to_numeric(data[col_b], errors="coerce")
-    # remove observations with missing values in either column
-    valid = x.notna() & y.notna()
-    x = x[valid]
-    y = y[valid]
-
-    # sample size validation
-    if len(x) < 3:
-        raise ValueError("Insufficient observations for correlation.")
-    # variability validation
-    if x.nunique() < 2 or y.nunique() < 2:
-        raise ValueError("Correlation requires non-constant variables.")
-
-    # Perform statistical test
-    if test == "pearson":
-        result = stats.pearsonr(x, y)
-    else:
-        result = stats.spearmanr(x, y)
-
-    # Extract results
-    coefficient = result.statistic
-    p_value = result.pvalue
-
-    # format everything in a python dictionary
-    my_response = {
-        "test": test,
-        "column_a": col_a,
-        "column_b": col_b,
-        "coefficient": float(coefficient),
-        "p_value": float(p_value),
-        "sample_size": len(x),
-        "excluded_observations": len(data) - len(x),
-    }
-
-    return my_response
-
-
-def plot_principal_components(file_name: str, quant_cols: list[str], output_file: str, color_defining_col: str = "") -> tuple[str, str]:
-    """
-    Parses the input file and uses the columns quantitative values to perform Principal Component Analysis (PCA).
-    The first principal component (PC-1) and the second principal component (PC-2) will then be used to generate
-    a figure projection of the data points. Optionally, the hue_col will determine if the data points should be
-    colored based on a column's value.
-
-    Args:
-         file_name: string pointing to input file
-         quant_cols: list of column names with quantitative values that can be used for PCA
-         output_file: string of just output file name
-         color_defining_col: set to column name (from the dataframe) with categorical variables that should define the markers' color, leave empty if no column should be used
-
-    Returns:
-        A tuple of two strings: The output path for the PCA projection figure and The dataframe formatted as a JSON-style string.
-    """
-    # check that output directory exists
-    output_path = pathlib.Path(OUTPUT_DIR / output_file).expanduser()
-    if not output_path.parent.is_dir():
-        raise ValueError(f"Output directory: {output_path.parent} does not exist!")
-
-    # parse data
-    data = parse_file(file_name=file_name)
-
-    # check that at least two columns are present for the PCA
-    if len(quant_cols) < 2:
-        raise ValueError("PCA requires at least two quantitative columns.")
-
-    # identify missing columns
-    missing_cols = set(quant_cols) - set(data.columns)
-    if missing_cols:
-        raise ValueError(f"Quantitative columns not found: {missing_cols}")
-
-    if (color_defining_col != "") and (not (color_defining_col in data.columns)):
-        raise ValueError(f"Hue column '{color_defining_col}' not found.")
-
-    # extract quantitative data
-    x = data[quant_cols].copy()
-    # ensure numerical values
-    x = x.apply(pd.to_numeric, errors="coerce")
-
-    # standardize values
-    scaler = StandardScaler()
-    x_scaled = scaler.fit_transform(x)
-    # perform PCA
-    pca = PCA(n_components=2)
-    components = pca.fit_transform(x_scaled)
-
-    # construct plotting dataframe
-    plot_data = pd.DataFrame(components, columns=["PC-1", "PC-2"], index=x.index)
-
-    # plotting
-    plt.figure(figsize=(12, 8))
-
-    if color_defining_col:
-        # get unique categories
-        plot_data[color_defining_col] = data[color_defining_col]
-        categories = plot_data[color_defining_col].unique()
-        # generate a color for each category
-        cmap = matplotlib.colormaps["tab20"]
-        color_map = {category: cmap(i % 20) for i, category in enumerate(categories)}
-        # assign colors to observations
-        plot_data["color"] = plot_data[color_defining_col].map(color_map)
-        #
-        plt.scatter(plot_data["PC-1"], plot_data["PC-2"], c=plot_data["color"], alpha=0.7)
-
-        plt.legend(
-            handles=[
-                Line2D([0], [0], marker="o", color="w", markerfacecolor=color, label=str(category), markersize=8) for category, color in color_map.items()
-            ],
-            title=color_defining_col
-        )
-
-    else:
-        plt.scatter(plot_data["PC-1"], plot_data["PC-2"], c="blue", alpha=0.7)
-
-    # annotate explained variance
-    explained_variance = pca.explained_variance_ratio_
-
-    plt.title("Principal Component Analysis", fontsize=18, weight="bold")
-    plt.xlabel(f"PC-1 ({explained_variance[0]:.1%} variance)", fontsize=12)
-    plt.ylabel(f"PC-2 ({explained_variance[1]:.1%} variance)", fontsize=12)
-
-    plt.savefig(output_path, dpi=300)
-    plt.close()
-
-    return str(output_path), plot_data.to_json()
+class AnalysisPlan(BaseModel):
+    objective: str
+    steps: list[AnalysisStep]
+    completion_criteria: list[str]
 
 
 class ExploratoryDataAnalyst:
-    def __init__(self, max_iterations: int = 50):
+    def __init__(self, max_iterations: int = 10):
         # LLM model
         self._model = "qwen3.5:2b"
         # maximum number of tool calling iterations
         self._max_iter = max_iterations
 
+        # analysis plan
+        self._current_analysis_plan = None
+
         # LLM "personality"
-        self._llm_task = {
+        self._llm_executor = {
             "role": "system",
             "content": (
                 "You are an LLM part of an Agent. Your expertise is scientific research. "
@@ -300,15 +82,41 @@ class ExploratoryDataAnalyst:
                 "final outcome and execute them in order."
             )
         }
+        self._llm_planner = {
+            "role": "system",
+            "content": (
+                "You are an exploratory data analysis planner.\n\n"
+                "Decompose the user's request into a sequence of logical analytical steps.\n\n"
+                "Requirements:\n"
+                "- Start by inspecting the available dataset.\n"
+                "- Break complex objectives into manageable steps.\n"
+                "- Identify the evidence needed for each step.\n"
+                "- Include appropriate data quality checks.\n"
+                "- Avoid unnecessary analytical operations.\n"
+                "- Define explicit completion criteria.\n"
+                "- Do not assume that a statistical test is appropriate before inspecting the data.\n"
+            ),
+        }
 
         # tools at LLM's disposal
-        self._llm_tools = [describe_table, correlation_test, plot_principal_components]
+        self._llm_tools = [
+            describe_table,
+            missing_values,
+            duplicate_rows,
+            outlier_detection,
+            correlation_test,
+            plot_principal_components
+        ]
         self._tool_dispatch = {t.__name__: t for t in self._llm_tools}
 
         # initialize message history with LLM's role only
-        self._message_history: list[dict] = [self._llm_task]
+        self._message_history: list[dict] = [self._llm_executor]
 
-    def generate_response(self, user_task: dict[str, str]):
+    def generate_response(self, user_task: str):
+        # when the user sends a query create an analysis plan
+        my_analysis_plan = self._create_plan(user_query=user_task)
+        print(my_analysis_plan)
+        exit()
         # initial message input for LLM, further messages will be added on to this in the loop
         self._message_history.append(user_task)
 
@@ -406,6 +214,25 @@ class ExploratoryDataAnalyst:
 
         except Exception as e:
             return {"status": "error", "error_type": type(e).__name__, "message": str(e)}
+
+    def _create_plan(self, user_query: str) -> AnalysisPlan:
+        """
+        Takes as input the initial user query and creates an analysis plan to achieve the desirable outcome.
+
+        Args:
+            user_query: User's raw query
+
+        Returns:
+            AnalysisPlan object with necessary steps for the analysis.
+        """
+        response = ollama.chat(
+            model=self._model,
+            messages=[self._llm_planner, {"role": "user", "content": user_query}],
+            format=AnalysisPlan.model_json_schema(),
+            think=True,
+        )
+
+        return AnalysisPlan.model_validate_json(response.message.content)
 
     def get_response(self) -> str:
         return self._message_history[-1].content
