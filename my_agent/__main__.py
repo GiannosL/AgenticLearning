@@ -49,12 +49,7 @@ def serialization_converter(tool_output: Any) -> str:
     Returns:
         JSON-style string with the association results
     """
-    if type(tool_output) == dict:
-        return json.dumps(tool_output, default=str, allow_nan=True)
-    elif type(tool_output) == str:
-        return tool_output
-    else:
-        return ""
+    return json.dumps(tool_output, default=str, allow_nan=False)
 
 
 def parse_file(file_name: str) -> pd.DataFrame:
@@ -317,12 +312,12 @@ class ExploratoryDataAnalyst:
         # initial message input for LLM, further messages will be added on to this in the loop
         self._message_history.append(user_task)
 
+        # initialize final response and termination reason
+        final_response = None
+        termination_reason = "max_iterations"
+
         # LLM reasoning loop
-        curr_iteration = 0
-        while True:
-            curr_iteration += 1
-            if curr_iteration >= self._max_iter:
-                break
+        for i in range(1, self._max_iter+1):
 
             # generate LLM response to input
             llm_response = ollama.chat(
@@ -337,6 +332,8 @@ class ExploratoryDataAnalyst:
 
             # if the LLM did not call any tool end process
             if not llm_response.message.tool_calls:
+                final_response = llm_response.message.content
+                termination_reason = "completed"
                 break
 
             # if a tool is needed to complete the task, use tools
@@ -345,24 +342,70 @@ class ExploratoryDataAnalyst:
                 my_tool_args = my_call.function.arguments
 
                 try:
-                    if not (my_tool_name in self._tool_dispatch):
-                        return ValueError(f"Unknown tool: {my_tool_name}")
                     # tool's function
                     tool_func = self._tool_dispatch[my_tool_name]
                     # validate arguments
                     signature = inspect.signature(tool_func)
                     signature.bind(**my_tool_args)
                     # execute tool
-                    result = tool_func(**my_tool_args)
+                    result = self._execute_tool(tool_name=my_tool_name, tool_args=my_tool_args)
                     # format output for LLM model
                     result = serialization_converter(tool_output=result)
 
                 except Exception as e:
-                    result = f"Tool execution failed: {type(e).__name__}: {e}"
+                    result = serialization_converter({
+                        "status": "error",
+                        "error_type": type(e).__name__,
+                        "message": str(e),
+                    })
 
                 # add tool output to messages
                 tool_response = {"role": "tool", "tool_name": my_tool_name, "content": result}
                 self._message_history.append(tool_response)
+
+        # handle iteration exhaustion
+        if termination_reason == "max_iterations":
+            self._message_history.append({
+                "role": "user",
+                "content": (
+                    "The maximum number of tool-execution cycles has been reached. You cannot execute additional "
+                    "tools. Provide the best possible summary of the analysis completed so far. Clearly identify "
+                    "limitations and unfinished tasks."
+                )
+            })
+
+            # request a final response without allowing more tools
+            response = ollama.chat(
+                model=self._model,
+                messages=self._message_history,
+                tools=[],
+                think=True
+            )
+            self._message_history.append(response.message)
+            final_response = response.message.content
+
+    def _execute_tool(self, tool_name: str, tool_args: dict) -> dict:
+        """
+        Execute requested tool and return structured results.
+        """
+        # check whether the requested tool exists
+        if not (tool_name in self._tool_dispatch.keys()):
+            my_tools = ", ".join(sorted(self._tool_dispatch.keys()))
+            return {
+                "status": "error",
+                "error_type": "ToolNotFound",
+                "message": f"The requested tool '{tool_name}' is not available. Available tools: {my_tools}",
+            }
+
+        # execute the requested tool
+        try:
+            tool = self._tool_dispatch[tool_name]
+            result = tool(**tool_args)
+
+            return {"status": "success", "result": result}
+
+        except Exception as e:
+            return {"status": "error", "error_type": type(e).__name__, "message": str(e)}
 
     def get_response(self) -> str:
         return self._message_history[-1].content
