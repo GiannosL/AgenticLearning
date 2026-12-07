@@ -52,6 +52,7 @@ class AnalysisStep(BaseModel):
     step_id: int
     objective: str
     expected_evidence: str
+    status: str # available values: pending, completed, skipped, and failed
 
     def __str__(self) -> str:
         return f"{self.step_id}. {self.objective} | {self.expected_evidence}"
@@ -63,9 +64,10 @@ class AnalysisPlan(BaseModel):
     completion_criteria: list[str]
 
     def __str__(self) -> str:
-        my_str = ""
+        my_str = "Analysis steps:\n"
         for my_step in self.steps:
             my_str += f"\t{my_step}\n\n"
+        my_str += f"Completion Criteria: {self.completion_criteria}\n\n"
         return my_str
 
 
@@ -123,11 +125,14 @@ class ExploratoryDataAnalyst:
 
     def generate_response(self, user_task: str):
         # when the user sends a query create an analysis plan
-        my_analysis_plan = self._create_plan(user_query=user_task)
-        print(my_analysis_plan)
-        exit()
+        self._current_analysis_plan = self._create_plan(user_query=user_task)
+
         # initial message input for LLM, further messages will be added on to this in the loop
-        self._message_history.append(user_task)
+        llm_input = {
+            "role": "user",
+            "content": f"User objective: {user_task}\n\nAnalysis plan: {self._current_analysis_plan}",
+        }
+        self._message_history.append(llm_input)
 
         # initialize final response and termination reason
         final_response = None
@@ -200,6 +205,8 @@ class ExploratoryDataAnalyst:
             )
             self._message_history.append(response.message)
             final_response = response.message.content
+
+        return final_response
 
     def _execute_tool(self, tool_name: str, tool_args: dict) -> dict:
         """
