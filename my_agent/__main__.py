@@ -8,7 +8,7 @@ from src.agent_tools import (
     correlation_test,
     plot_principal_components,
     missing_values,
-    duplicate_rows, 
+    duplicate_rows,
     outlier_detection
 )
 
@@ -53,11 +53,20 @@ class AnalysisStep(BaseModel):
     objective: str
     expected_evidence: str
 
+    def __str__(self) -> str:
+        return f"{self.step_id}. {self.objective} | {self.expected_evidence}"
+
 
 class AnalysisPlan(BaseModel):
     objective: str
     steps: list[AnalysisStep]
     completion_criteria: list[str]
+
+    def __str__(self) -> str:
+        my_str = ""
+        for my_step in self.steps:
+            my_str += f"\t{my_step}\n\n"
+        return my_str
 
 
 class ExploratoryDataAnalyst:
